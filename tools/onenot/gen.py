@@ -51,6 +51,74 @@ A = A.replace('L_meta_14082', NS)
 A = A.replace('(1024 : ℕ)', '(%d : ℕ)' % BOUND).replace('< 1024', '< %d' % BOUND)
 A = A.replace('(n := 10)', '(n := %d)' % L).replace('[656]', '[%d]' % tgt)
 assert '1024' not in A and '656' not in A
+# determinism pruning: PAIRS lists row pairs on which the target differs; a state that cannot tell
+# such a pair apart cannot reach the target (TRN_det).
+PAIRS = [(j, k) for j in range(L) for k in range(j + 1, L) if ((tgt >> j) & 1) != ((tgt >> k) & 1)]
+A = A.replace("""def search : ℕ → List ℕ → Bool
+  | 0, ws => decide (ws = [%d])
+  | s + 1, ws =>
+    decide (ws.length ≤ s + 2) &&
+      ws.dedup.any""" % tgt, """def PAIRS : List (ℕ × ℕ) := [%s]
+
+def detB (ws : List ℕ) : Bool := PAIRS.all fun p => ws.any fun w => w.testBit p.1 != w.testBit p.2
+
+lemma detB_perm {xs zs : List ℕ} (hp : xs.Perm zs) (h : detB xs = true) : detB zs = true := by
+  simp only [detB, List.all_eq_true, List.any_eq_true] at h ⊢
+  intro p hp'
+  obtain ⟨w, hw, hw'⟩ := h p hp'
+  exact ⟨w, hp.mem_iff.1 hw, hw'⟩
+
+def search : ℕ → List ℕ → Bool
+  | 0, ws => decide (ws = [%d])
+  | s + 1, ws =>
+    detB ws && (decide (ws.length ≤ s + 2) &&
+      ws.dedup.any""" % (', '.join('(%d, %d)' % p for p in PAIRS), tgt))
+A = A.replace("""              search s (List.replicate (u + 1) g ++ (ws.erase a).erase b)
+""", """              search s (List.replicate (u + 1) g ++ (ws.erase a).erase b))
+""")
+A = A.replace("""    search (s + 1) ws = true ↔ ws.length ≤ s + 2 ∧""", """    search (s + 1) ws = true ↔ detB ws = true ∧ ws.length ≤ s + 2 ∧""")
+A = A.replace("""  constructor
+  · rintro ⟨h1, a, ha, b, hb, hab, k, hk, h3⟩
+    refine ⟨h1, a, ha, b, hb, hab, k, ?_, h3⟩
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+    omega
+  · rintro ⟨h1, a, ha, b, hb, hab, k, hk, h3⟩
+    refine ⟨h1, a, ha, b, hb, hab, k, ?_, h3⟩""", """  constructor
+  · rintro ⟨h0, h1, a, ha, b, hb, hab, k, hk, h3⟩
+    refine ⟨h0, h1, a, ha, b, hb, hab, k, ?_, h3⟩
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hk
+    omega
+  · rintro ⟨h0, h1, a, ha, b, hb, hab, k, hk, h3⟩
+    refine ⟨h0, h1, a, ha, b, hb, hab, k, ?_, h3⟩""")
+A = A.replace("""    obtain ⟨h1, a, ha, b, hb, hab, k, hk, h3, h4, h5, u, hu, h6⟩ := h
+    refine ⟨hp.length_eq ▸ h1, a,""", """    obtain ⟨h0, h1, a, ha, b, hb, hab, k, hk, h3, h4, h5, u, hu, h6⟩ := h
+    refine ⟨detB_perm hp h0, hp.length_eq ▸ h1, a,""")
+A = A.replace("""lemma run_search {s : ℕ}""", """lemma TRN_det {s : ℕ} {ws : List ℕ} (h : NR s ws) (j k : ℕ)
+    (hw : ∀ w ∈ ws, w.testBit j = w.testBit k) : (%d : ℕ).testBit j = (%d : ℕ).testBit k := by
+  refine TR.ind (P := fun _ ws => (∀ w ∈ ws, w.testBit j = w.testBit k) →
+    ∀ y ∈ [(%d : ℕ)], y.testBit j = y.testBit k) h (fun h => h) ?_ ?_ hw _ (by simp)
+  · intro s xs zs hp _ ih hz
+    exact ih fun t ht => hz t (hp.mem_iff.1 ht)
+  · intro s a b r k' u _ _ ih hz
+    apply ih
+    intro t ht
+    rcases List.mem_append.1 ht with ht | ht
+    · rw [List.eq_of_mem_replicate ht, gN_testBit, gN_testBit, hz a (by simp), hz b (by simp)]
+    · exact hz t (by simp [ht])
+
+lemma pairs_ok : ∀ p ∈ PAIRS, (%d : ℕ).testBit p.1 ≠ (%d : ℕ).testBit p.2 := by decide
+
+lemma det_of_run {s : ℕ} {ws : List ℕ} (h : NR s ws) : detB ws = true := by
+  simp only [detB, List.all_eq_true, List.any_eq_true, bne_iff_ne, ne_eq]
+  intro p hp
+  by_contra hno
+  push_neg at hno
+  exact pairs_ok p hp (TRN_det h p.1 p.2 hno)
+
+lemma run_search {s : ℕ}""" % (tgt, tgt, tgt, tgt, tgt))
+A = A.replace("""    refine ⟨by have := TR.len hrun; simpa using this, ?_⟩""", """    refine ⟨det_of_run hrun, by have := TR.len hrun; simpa using this, ?_⟩""")
+for key in ['def PAIRS', 'detB ws && (', 'search (s + 1) ws = true ↔ detB', 'rintro ⟨h0, h1', 'detB_perm hp h0', 'lemma TRN_det', 'det_of_run hrun']:
+    assert key in A, key
 
 # ---------- mk / searchS
 c = len(core)
@@ -181,7 +249,7 @@ if stmt.startswith('(') and stmt.endswith(')'):
 else:
     inner = stmt
 # the decide-expression of the edge function, cut from the statement
-dm = re.search(r'= (decide \(∃ i < .*?\)\)) →', inner, re.S)
+dm = re.search(r'= (decide \(∃ i < .*?\))\) →', inner, re.S)
 dex = dm.group(1)
 tail += ['set_option maxRecDepth 12000 in', 'set_option maxHeartbeats 0 in',
  'lemma graph_correct : ∀ x : Fin 8 → Bool, graph x = %s := by' % dex, '  decide +kernel', '',
