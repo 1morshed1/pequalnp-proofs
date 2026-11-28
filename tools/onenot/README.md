@@ -28,3 +28,12 @@ Files
   bound of 12 or more: not yet provable with this method. Sparser graphs (optimum at most 11) are.
 
 Spec example: `example_14082.json`; run `python3 gen.py spec.json out.lean`.
+
+## Limits found against the checker (2026-11-28)
+
+The authoritative checker allows 20 minutes on 2 cores with about 6.5 GB of memory.
+The depth-6 core search (5-cycle, about 2.4e5 nodes after determinism pruning)
+already took about 764 s and peaked near 8.7 GB, so it is over the memory budget.
+Depth-8 cores (needed for 12-gate bounds, about 2.5e7 nodes) are roughly 100x beyond
+the limit. Reaching 12 gates needs a different argument (for example a removal lemma
+that charges 2 gates for a high-fan-out variable), not a faster kernel search.
