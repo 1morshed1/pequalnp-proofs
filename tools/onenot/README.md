@@ -16,3 +16,15 @@ Files
 * `drive.py`: tries every removal set R and reports |R| + C4(core).
 * `gen.py`: writes the Lean file from a JSON spec (see its docstring).
 * `template_14082.lean`: the accepted proof the generator copies from.
+
+## Status (measured in this container)
+* Pipeline checked: `gen.py` regenerates L-meta-14082 and it compiles (about 20 s).
+* Determinism pruning (`TRN_det`, vectorised as `agreeN`/`detB`) cuts the 5-cycle depth-6 core search
+  from about 3e10 to 2.4e5 nodes; the kernel checks it in about 13 min with an 8.7 GB peak, so
+  bounds up to |R| + 7 + 1 = 11 gates are provable today.
+* Depth-8 cores (needed for a bound of 12) are about 2.5e7 nodes: out of reach without a further speed-up.
+* `wit.py` (forward search with the same pruning, then a check on all 256 inputs) shows the dense graphs
+  of L-meta-35780, 33224, 33132 and 35260 have no monotone circuit of 11 gates, so they need a
+  bound of 12 or more: not yet provable with this method. Sparser graphs (optimum at most 11) are.
+
+Spec example: `example_14082.json`; run `python3 gen.py spec.json out.lean`.
