@@ -54,25 +54,58 @@ assert '1024' not in A and '656' not in A
 # determinism pruning: PAIRS lists row pairs on which the target differs; a state that cannot tell
 # such a pair apart cannot reach the target (TRN_det).
 PAIRS = [(j, k) for j in range(L) for k in range(j + 1, L) if ((tgt >> j) & 1) != ((tgt >> k) & 1)]
+MSK = (1 << L) - 1
+DS = []
+for d in range(1, L):
+    need = sum(1 << j for j in range(L - d) if ((tgt >> j) & 1) != ((tgt >> (j + d)) & 1))
+    if need: DS.append((d, need))
 A = A.replace("""def search : ℕ → List ℕ → Bool
   | 0, ws => decide (ws = [%d])
   | s + 1, ws =>
     decide (ws.length ≤ s + 2) &&
-      ws.dedup.any""" % tgt, """def PAIRS : List (ℕ × ℕ) := [%s]
+      ws.dedup.any""" % tgt, """def MSK : ℕ := %d
 
-def detB (ws : List ℕ) : Bool := PAIRS.all fun p => ws.any fun w => w.testBit p.1 != w.testBit p.2
+def DS : List (ℕ × ℕ) := [%s]
+
+def agreeN (d : ℕ) : List ℕ → ℕ
+  | [] => MSK
+  | w :: t => agreeN d t &&& (MSK ^^^ (w ^^^ (w >>> d)))
+
+def detB (ws : List ℕ) : Bool := DS.all fun p => agreeN p.1 ws &&& p.2 == 0
+
+lemma agreeN_perm (d : ℕ) {xs zs : List ℕ} (hp : xs.Perm zs) : agreeN d xs = agreeN d zs := by
+  induction hp with
+  | nil => rfl
+  | cons x _ ih => simp only [agreeN, ih]
+  | swap x y l =>
+    simp only [agreeN]
+    rw [Nat.land_assoc, Nat.land_assoc, Nat.land_comm (MSK ^^^ (x ^^^ x >>> d))]
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
 lemma detB_perm {xs zs : List ℕ} (hp : xs.Perm zs) (h : detB xs = true) : detB zs = true := by
-  simp only [detB, List.all_eq_true, List.any_eq_true] at h ⊢
+  simp only [detB, List.all_eq_true] at h ⊢
   intro p hp'
-  obtain ⟨w, hw, hw'⟩ := h p hp'
-  exact ⟨w, hp.mem_iff.1 hw, hw'⟩
+  rw [← agreeN_perm p.1 hp]
+  exact h p hp'
+
+lemma agree_bit (d : ℕ) : ∀ (ws : List ℕ) (j : ℕ), MSK.testBit j = true →
+    (agreeN d ws).testBit j = true → ∀ w ∈ ws, w.testBit j = w.testBit (j + d)
+  | [], _, _, _, w, hw => by simp at hw
+  | w :: t, j, hm, h, v, hv => by
+    rw [agreeN, Nat.testBit_and, Bool.and_eq_true] at h
+    rcases List.mem_cons.1 hv with rfl | hv
+    · have h2 := h.2
+      rw [Nat.testBit_xor, Nat.testBit_xor, Nat.testBit_shiftRight, hm] at h2
+      rw [Nat.add_comm j d]
+      revert h2
+      cases v.testBit j <;> cases v.testBit (d + j) <;> simp
+    · exact agree_bit d t j hm h.1 v hv
 
 def search : ℕ → List ℕ → Bool
   | 0, ws => decide (ws = [%d])
   | s + 1, ws =>
     detB ws && (decide (ws.length ≤ s + 2) &&
-      ws.dedup.any""" % (', '.join('(%d, %d)' % p for p in PAIRS), tgt))
+      ws.dedup.any""" % (MSK, ', '.join('(%d, %d)' % p for p in DS), tgt))
 A = A.replace("""              search s (List.replicate (u + 1) g ++ (ws.erase a).erase b)
 """, """              search s (List.replicate (u + 1) g ++ (ws.erase a).erase b))
 """)
@@ -106,18 +139,32 @@ A = A.replace("""lemma run_search {s : ℕ}""", """lemma TRN_det {s : ℕ} {ws :
     · rw [List.eq_of_mem_replicate ht, gN_testBit, gN_testBit, hz a (by simp), hz b (by simp)]
     · exact hz t (by simp [ht])
 
-lemma pairs_ok : ∀ p ∈ PAIRS, (%d : ℕ).testBit p.1 ≠ (%d : ℕ).testBit p.2 := by decide
+set_option maxRecDepth 100000 in
+lemma need_ok : ∀ p ∈ DS, ∀ j < %d, p.2.testBit j = true →
+    MSK.testBit j = true ∧ (%d : ℕ).testBit j ≠ (%d : ℕ).testBit (j + p.1) := by decide +kernel
+
+set_option maxRecDepth 100000 in
+lemma need_lt : ∀ p ∈ DS, p.2 < 2 ^ %d := by decide +kernel
 
 lemma det_of_run {s : ℕ} {ws : List ℕ} (h : NR s ws) : detB ws = true := by
-  simp only [detB, List.all_eq_true, List.any_eq_true, bne_iff_ne, ne_eq]
+  simp only [detB, List.all_eq_true, beq_iff_eq]
   intro p hp
-  by_contra hno
-  push_neg at hno
-  exact pairs_ok p hp (TRN_det h p.1 p.2 hno)
+  by_contra hne
+  obtain ⟨j, hj⟩ := Nat.exists_testBit_of_ne_zero hne
+  rw [Nat.testBit_and, Bool.and_eq_true] at hj
+  have hjL : j < %d := by
+    by_contra hge
+    push_neg at hge
+    have := Nat.testBit_lt_two_pow
+      (lt_of_lt_of_le (need_lt p hp) (Nat.pow_le_pow_right (by norm_num) hge))
+    rw [this] at hj
+    exact Bool.false_ne_true hj.2
+  obtain ⟨hm, hne2⟩ := need_ok p hp j hjL hj.2
+  exact hne2 (TRN_det h j (j + p.1) (agree_bit p.1 ws j hm hj.1))
 
-lemma run_search {s : ℕ}""" % (tgt, tgt, tgt, tgt, tgt))
+lemma run_search {s : ℕ}""" % (tgt, tgt, tgt, L, tgt, tgt, L, L))
 A = A.replace("""    refine ⟨by have := TR.len hrun; simpa using this, ?_⟩""", """    refine ⟨det_of_run hrun, by have := TR.len hrun; simpa using this, ?_⟩""")
-for key in ['def PAIRS', 'detB ws && (', 'search (s + 1) ws = true ↔ detB', 'rintro ⟨h0, h1', 'detB_perm hp h0', 'lemma TRN_det', 'det_of_run hrun']:
+for key in ['def DS', 'detB ws && (', 'search (s + 1) ws = true ↔ detB', 'rintro ⟨h0, h1', 'detB_perm hp h0', 'lemma TRN_det', 'det_of_run hrun']:
     assert key in A, key
 
 # ---------- mk / searchS
@@ -134,19 +181,34 @@ for i, a in enumerate(atoms):
     mkp += ['  by_cases h%d : a = %d' % (i, a), '  · subst h%d; simp' % i]
 mkp += ['  have : a ∉ ws := fun hm => by rcases h a hm with %s <;> contradiction' % ' | '.join(['h'] * c),
         '  simp [List.count_eq_zero_of_not_mem this, %s]' % ', '.join('Ne.symm h%d' % i for i in range(c)), '']
-sS = ['def searchS (s : ℕ) : Bool :=']
-line = '  ' + ' '.join('(List.range (s + 2)).any fun m%d =>' % i for i in range(c)) + '\n      search s (mk %s)' % ms
-sS += [line, '']
+# searchS split on the first two atom counts so each kernel check stays small
+assert c >= 2
+rest = ' '.join('(List.range (s + 2)).any fun m%d =>' % i for i in range(2, c))
+sS = ['def sP (s m0 m1 : ℕ) : Bool :=', '  ' + rest + ('\n      ' if rest else '') + 'search s (mk %s)' % ms, '',
+      'def searchS (s : ℕ) : Bool :=',
+      '  (List.range (s + 2)).any fun m0 => (List.range (s + 2)).any fun m1 => sP s m0 m1', '']
 rs = ['lemma run_searchS {s : ℕ} {ws : List ℕ} (h : NR s ws)',
       '    (hw : ∀ w ∈ ws, %s) : searchS s = true := by' % disj('w'),
       '  have hp := mk_perm ws hw', '  have hl := TR.len h', '  rw [hp.length_eq] at hl',
       '  simp only [mk, List.length_append, List.length_replicate, List.length_singleton] at hl',
       '  have hs := search_perm s _ _ hp (run_search h)',
-      '  simp only [searchS, List.any_eq_true, List.mem_range]',
-      '  exact ⟨' + ', '.join('ws.count %d, by omega' % a for a in atoms) + ', hs⟩', '',
-      'set_option maxRecDepth 100000 in', 'set_option maxHeartbeats 0 in',
-      'lemma searchS_false : (List.range %d).all (fun s => !searchS s) = true := by' % c4,
-      '  decide +kernel', '']
+      '  simp only [searchS, sP, List.any_eq_true, List.mem_range]',
+      '  exact ⟨' + ', '.join('ws.count %d, by omega' % a for a in atoms) + ', hs⟩', '']
+for sv in range(c4):
+    names = []
+    for m0 in range(sv + 2):
+        for m1 in range(sv + 2):
+            nm = 'sP_%d_%d_%d' % (sv, m0, m1); names.append(nm)
+            rs += ['set_option maxRecDepth 100000 in', 'set_option maxHeartbeats 0 in',
+                   'lemma %s : sP %d %d %d = false := by decide +kernel' % (nm, sv, m0, m1), '']
+    rs += ['lemma searchS_%d : searchS %d = false := by' % (sv, sv),
+           '  unfold searchS', '  rw [List.any_eq_false]', '  intro m0 h0', '  rw [List.mem_range] at h0',
+           '  rw [Bool.not_eq_true, List.any_eq_false]', '  intro m1 h1', '  rw [List.mem_range] at h1',
+           '  interval_cases m0 <;> interval_cases m1 <;>',
+           '    simp only [%s, Bool.false_eq_true, not_false_eq_true]' % ', '.join(names), '']
+rs += ['lemma searchS_false (s : ℕ) (hs : s < %d) : searchS s = false := by' % c4,
+       '  interval_cases s',
+       '  ' + '\n  '.join('· exact searchS_%d' % sv for sv in range(c4)), '']
 MID = mk + '\n'.join(mkp) + '\n'.join(sS) + '\n'.join(rs)
 
 # ---------- part B: generic lines 431..843
@@ -189,9 +251,7 @@ tail += ['set_option maxRecDepth 12000 in', 'set_option maxHeartbeats 0 in',
  '    gN_zero_left gN_zero_right gN_self %d _ %d' % (c4 - 1, tgt),
  '    (by rintro w (%s) <;> norm_num) (by decide) hu2' % ' | '.join(['rfl'] * c),
  '  have h1 := run_searchS hr fun w hw => (hws w hw).1',
- '  have h2 := searchS_false',
- '  rw [List.all_eq_true] at h2',
- '  have h3 := h2 t\' (List.mem_range.2 (by omega))',
+ '  have h3 := searchS_false t\' (by omega)',
  '  rw [h1] at h3',
  '  exact Bool.noConfusion h3', '']
 # keep-alive assignment: an edge of the core
